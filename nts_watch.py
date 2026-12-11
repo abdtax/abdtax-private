@@ -116,7 +116,7 @@ def clean(t):
 
 # ---------------------------------------------------------------- 수집
 def fetch_all(cli, start_d, end_d, probe=None):
-    items, totals, notes = [], {}, []
+    items, totals, notes, failed = [], {}, [], set()     # failed: 이번에 끝까지 확인하지 못한 유형
     # 1) 사전·질의·기준·고시: 문서ID 내림차순(최신 등록 순)으로 받아 등록일(FRS_RGT_DTM) 30일 이내만 사용
     #    (사이트의 날짜 검색 조건은 생산일 기준이라 쓰지 않음)
     sdt = start_d.strftime("%Y-%m-%d")
@@ -127,11 +127,12 @@ def fetch_all(cli, start_d, end_d, probe=None):
         while page <= 5:
             try:
                 d = cli.action("ASIPDI002PR01", list_param(cl, page, 500, coll=coll))
+                if page == 1:
+                    totals[name] = total_of(d, cl)
             except Exception as e:
                 notes.append("%s 확인 실패: %s" % (name, e))
+                failed.add(name)
                 break
-            if page == 1:
-                totals[name] = total_of(d, cl)
             body = d.get("body") or []
             for k, it in enumerate(body):
                 x = it.get("dcm") or {}
@@ -166,6 +167,7 @@ def fetch_all(cli, start_d, end_d, probe=None):
         totals["법제처해석례"] = int(d.get("recordCount") or len(d.get("dvoList") or []))
     except Exception as e:
         notes.append("법제처 해석례 확인 실패: %s" % e)
+        failed.add("법제처해석례")
     # 3) 세법해석정비 (유지·삭제 공지)
     try:
         d = cli.action("ASIQTF001MR01", {"pageIndex": 1, "ntstItrpMntcClCd": "01", "bltnStrtDt": "", "bltnEndDt": "",
@@ -180,7 +182,8 @@ def fetch_all(cli, start_d, end_d, probe=None):
         totals["세법해석정비"] = int(d.get("recordCount") or 0)
     except Exception as e:
         notes.append("세법해석정비 확인 실패: %s" % e)
-    return items, totals, notes
+        failed.add("세법해석정비")
+    return items, totals, notes, failed
 
 
 def probe_prec(cli, out):
@@ -287,10 +290,11 @@ def load_json(path, empty):
         return empty
 
 
-def fetch_details(cli, items, probe=None):
-    """새로 뜬 문서만 본문을 받아 저장 (이미 받은 문서는 다시 요청하지 않음)"""
+def fetch_details(cli, items, probe=None, fetch=True):
+    """새로 뜬 문서만 본문을 받아 저장 (이미 받은 문서는 다시 요청하지 않음)
+       fetch=False: 사이트 접속 실패 회차 - 새로 받지 않고 저장된 본문만 화면용으로 다시 씀"""
     det = load_json(DETAIL, {})
-    todo = [x for x in items if not x["id"].startswith("M") and x["id"] not in det]
+    todo = [x for x in items if not x["id"].startswith("M") and x["id"] not in det] if fetch else []
     todo.sort(key=lambda x: x["reg"], reverse=True)
     fail = 0
     for n, x in enumerate(todo[:MAX_DETAIL]):
@@ -366,11 +370,16 @@ main{max-width:1100px;margin:0 auto;padding:6px 12px 40px}
 .exp{margin-left:auto}.exp button{border:0;background:#1f3a5f;color:#fff;border-radius:6px;padding:6px 10px;font-size:12.5px;cursor:pointer}
 .sb{background:#f4f7fb;border-bottom:1px solid #d9dee6;padding:7px 14px;font-size:12.5px;color:#445;display:none;align-items:center;flex-wrap:wrap;gap:6px 10px}.sb.on{display:flex}.sb b{color:#1f3a5f}.sb button{border:1px solid #c9d0da;background:#fff;color:#1f3a5f;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer}.sb .ok{color:#2e7d32;font-weight:bold}.sb .bad{color:#e8453c;font-weight:bold}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#222;color:#fff;padding:8px 14px;border-radius:18px;font-size:13px;display:none;z-index:9}
+.sd{display:inline-block;width:8px;height:8px;border-radius:50%;background:#c9ced6;margin-left:5px;vertical-align:1px}.sd.ok{background:#2e7d32}.sd.wait{background:#f5a623}.sd.bad{background:#e8453c}#toast{max-width:90vw;text-align:center}
 @media(max-width:600px){header h1{font-size:15px}.dt{margin-left:0;width:100%}.tt{font-size:13.5px}}
+header .old{background:#e8453c;color:#fff;border-radius:9px;padding:1px 7px;font-size:11px;margin-left:4px;font-weight:bold}
+.stale{background:#fde8e7;color:#b3261e;padding:7px 14px;font-size:12.5px;line-height:1.5;border-bottom:1px solid #f3b8b3}
+.newer{background:#e8f1ff;color:#1f3a5f;padding:8px 14px;font-size:13px;border-bottom:1px solid #b9d0f0;cursor:pointer;font-weight:bold}
 </style></head><body>
-<header><h1>새 해석례·판례 모니터</h1><span class="m">등록일 기준 최근 __DAYS__일 · 확인 __RUN__</span></header>
+<header><h1>새 해석례·판례 모니터</h1><span class="m" id="hm">등록일 기준 최근 __DAYS__일 · 확인 __RUN__</span></header>
+<div id="stale"></div>
 __WARN__
-<div class="tabs"><div class="tab on" data-k="rul">해석례<span class="n" id="n_rul"></span></div><div class="tab" data-k="prec">판례·결정례<span class="n" id="n_prec"></span></div><div class="tab" data-k="saved">★ 보관함<span class="n" id="n_saved"></span></div></div>
+<div class="tabs"><div class="tab on" data-k="rul">해석례<span class="n" id="n_rul"></span></div><div class="tab" data-k="prec">판례·결정례<span class="n" id="n_prec"></span></div><div class="tab" data-k="saved">★ 보관함<span class="n" id="n_saved"></span><span class="sd" id="sd" title="서버 보관함 확인 중"></span></div></div>
 <div class="sb" id="sb"></div>
 <div class="bar">
 <span class="chip on" data-p="0">전체 __DAYS__일</span><span class="chip" data-p="14">2주</span><span class="chip" data-p="7">1주</span><span class="chip" data-p="-1">오늘 새로 뜸</span>
@@ -380,7 +389,7 @@ __WARN__
 <main id="list"></main><div id="toast"></div>
 <script src="nts_detail.js"></script>
 <script>
-const D=__DATA__,TODAY="__TODAY__",DT=window.DT||{};
+const D=__DATA__,TODAY="__TODAY__",RUNAT="__RUNAT__",REPO="__REPO__",DT=window.DT||{};
 const LINK=x=>x.id[0]=='M'?'':'https://taxlaw.nts.go.kr/'+(x.kind=='prec'?'pd/USEPDA002P':'qt/USEQTA002P')+'.do?ntstDcmId='+x.id;
 D.forEach(x=>{const d=DT[x.id]||{};x.f=d.f||'';x.q=d.q||'';x.o=d.o||'';x.x=d.x||'';x.err=d.err||''});
 const COL={"사전답변":"#2e7d32","질의회신":"#1f3a5f","과세기준자문":"#7b3fa0","고시서면질의":"#6b7c93","법제처해석례":"#b35c00","세법해석정비":"#e8453c","과세적부":"#5d4037","이의신청":"#6d6d2e","심사청구":"#8a6d00","심판청구":"#b35c00","판례":"#0b6e6e","헌재":"#4a148c"};
@@ -389,9 +398,16 @@ const LS={g(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse
 let SV=LS.g('nts_saved',{}),SQ=LS.g('nts_sbq',[]),SKEY=LS.g('nts_sbkey',''),SST='',SLAST='';
 const DEV=(/Mobi|Android|iPhone/.test(navigator.userAgent)?'mobile':'pc');
 function keep(){LS.s('nts_saved',SV)}
-async function api(path,body){const o={method:body?'POST':'GET',headers:{'X-Key':SKEY,'X-Dev':DEV}};if(body){o.headers['Content-Type']='application/json';o.body=JSON.stringify(body)}
+// ── 보관함 동기화: 저장·해제·메모는 바로 서버로 보내고, 화면이 보이는 동안 20초마다 서버 목록을 다시 받아 PC·휴대폰을 맞춤 ──
+let LV=0,SYN=null,PT=0,LAST=0,REDRAW=false;const MT={},MP={};
+const hm=()=>new Date().toTimeString().slice(0,8),sig=o=>Object.keys(o).sort().map(k=>k+'\u0001'+(o[k].memo||'')).join('\u0002');
+function dot(){const d=document.getElementById('sd');if(!d)return;const s=!SKEY?['bad','이 기기에만 저장 중 (서버 보관함 미연결)']:SST=='key'?['bad','열쇠가 맞지 않습니다']:SST=='off'?['bad','서버 연결 안 됨'+(SQ.length?' · 반영 대기 '+SQ.length+'건':'')]:SQ.length?['wait','서버 반영 중 '+SQ.length+'건']:SST=='ok'?['ok','서버 보관함 연결됨 · 동기화 '+SLAST]:['','서버 보관함 확인 중'];d.className='sd '+s[0];d.title=s[1]}
+function toast(m,ms){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',ms||1800)}
+function savedMsg(){return !SKEY?['⚠ 이 기기에만 저장됨 — 보관함에서 「보관함 연결」을 해야 PC·휴대폰에 공유됩니다',4500]:(SST=='off'||SST=='key')?['⚠ 서버 연결 안 됨 — 이 기기에 저장해 두고, 연결되면 자동으로 반영합니다',4000]:['보관함에 저장 중…',1500]}
+function typing(){const a=document.activeElement;return !!a&&(a.tagName=='TEXTAREA'||a.classList.contains('memo'))}
+async function api(path,body){const o={method:body?'POST':'GET',cache:'no-store',headers:{'X-Key':SKEY,'X-Dev':DEV}};if(body){o.headers['Content-Type']='application/json';o.body=JSON.stringify(body)}
 const r=await fetch(SB+path,o);if(r.status==401){SST='key';throw new Error('열쇠 오류')}if(!r.ok)throw new Error('서버 '+r.status);return r.json()}
-function sbBar(){const e=$('#sb');if(!e)return;e.classList.toggle('on',K=='saved');
+function sbBar(){dot();const e=$('#sb');if(!e)return;e.classList.toggle('on',K=='saved');
 let h;if(!SKEY)h='<span class="bad">● 이 기기에만 저장 중</span><span>PC·휴대폰 공유와 영구 보관을 하려면 서버 보관함에 연결하세요.</span><button id="sbc">보관함 연결</button>';
 else if(SST=='key')h='<span class="bad">● 열쇠가 맞지 않습니다</span><button id="sbc">열쇠 다시 입력</button>';
 else if(SST=='off')h='<span class="bad">● 서버 연결 안 됨</span><span>이 기기에 임시 저장 중'+(SQ.length?' (서버 반영 대기 '+SQ.length+'건)':'')+'</span><button id="sbr">다시 연결</button>';
@@ -400,18 +416,28 @@ else h='<span>서버 보관함 확인 중…</span>';
 e.innerHTML=h;const c=$('#sbc'),r=$('#sbr'),x=$('#sbx');
 if(c)c.onclick=()=>{const k=(prompt('보관함 열쇠를 입력하세요 (서버 설치 때 받은 값)')||'').trim();if(k){SKEY=k;LS.s('nts_sbkey',k);SST='';sbBar();sync(true)}};
 if(r)r.onclick=()=>sync();if(x)x.onclick=()=>{if(confirm('이 기기의 서버 연결을 해제할까요? (서버 보관함 내용은 그대로 남습니다)')){SKEY='';LS.s('nts_sbkey','');SST='';sbBar()}}}
-function queue(op){SQ=SQ.filter(q=>!(q.id==op.id&&(op.a!='memo'||q.a=='memo')));SQ.push(op);LS.s('nts_sbq',SQ);flush()}
+function queue(op,later){LV++;SQ=SQ.filter(q=>!(q.id==op.id&&(op.a!='memo'||q.a=='memo')));SQ.push(op);LS.s('nts_sbq',SQ);dot();if(!later)flush()}
 let FL=false;async function flush(){if(!SKEY||FL)return;FL=true;try{while(SQ.length){const q=SQ[0];
 if(q.a=='put')await api('/put',{id:q.id,item:q.item});else if(q.a=='del')await api('/del',{id:q.id});else if(q.a=='memo')await api('/memo',{id:q.id,memo:q.memo});
-SQ.shift();LS.s('nts_sbq',SQ)}if(SST!='ok'){SST='ok';SLAST=new Date().toTimeString().slice(0,5)}}catch(e){if(SST!='key')SST='off'}FL=false;sbBar()}
-async function sync(first){if(!SKEY){sbBar();return}try{
-if(!LS.g('nts_sbinit',false)){const loc=Object.values(SV);const j=await api('/bulk',{items:loc});LS.s('nts_sbinit',true);if(loc.length)toast('이 기기 보관함 '+loc.length+'건을 서버와 합쳤습니다')}
-await flush();if(SST=='key')throw 0;const j=await api('/list');const n={};j.items.forEach(x=>{if(String(x.id).startsWith('blog:'))return;n[x.id]=x});
+// 보내는 사이 같은 문서를 다시 저장·해제했으면 그 새 요청은 남겨 둠 (보낸 요청만 지움)
+const i=SQ.indexOf(q);if(i>=0)SQ.splice(i,1);LS.s('nts_sbq',SQ);if(q.n)toast(q.a=='put'?'★ 서버 보관함에 저장됨 (PC·휴대폰 공유)':'보관 해제됨 (PC·휴대폰 함께 반영)')}
+SST='ok';SLAST=hm()}catch(e){if(SST!='key'){SST='off';const f=SQ.filter(q=>q.n);if(f.length){toast('⚠ 서버 연결 안 됨 — 이 기기에 저장해 두고, 연결되면 자동으로 반영합니다',4000);f.forEach(q=>q.n=0);LS.s('nts_sbq',SQ)}}}FL=false;sbBar()}
+function sync(){if(!SKEY){sbBar();return Promise.resolve()}if(SYN)return SYN;
+SYN=(async()=>{try{
+if(!LS.g('nts_sbinit',false)){const loc=Object.values(SV);await api('/bulk',{items:loc});LS.s('nts_sbinit',true);if(loc.length)toast('이 기기 보관함 '+loc.length+'건을 서버와 합쳤습니다')}
+await flush();if(SST=='key')throw 0;const v0=LV;const j=await api('/list');
+if(LV==v0){const n={};j.items.forEach(x=>{if(!String(x.id).startsWith('blog:'))n[x.id]=x});   // 목록을 받는 사이 이 기기에서 저장·해제·메모를 했으면 덮어쓰지 않음 (다음 확인 때 반영)
 SQ.forEach(q=>{if(q.a=='put')n[q.id]=Object.assign({},q.item,{id:q.id});if(q.a=='del')delete n[q.id];if(q.a=='memo'&&n[q.id])n[q.id].memo=q.memo});
-SV=n;keep();SST='ok';SLAST=new Date().toTimeString().slice(0,5)}catch(e){if(SST!='key')SST='off'}
-counts();sbBar();if(!document.activeElement||!document.activeElement.classList.contains('memo'))draw()}
-const MT={};function memoLater(id,v){clearTimeout(MT[id]);MT[id]=setTimeout(()=>queue({a:'memo',id:id,memo:v}),800)}
-function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',1800)}
+const ch=sig(n)!=sig(SV);SV=n;keep();if(ch){counts();if(typing())REDRAW=true;else draw(true)}}
+SST='ok';SLAST=hm()}catch(e){if(SST!='key')SST='off'}
+LAST=Date.now();sbBar()})().finally(()=>{SYN=null;poll()});return SYN}
+// 화면이 보이는 동안 다시 확인: 사용 중이면 20초, 창만 띄워 둔 상태면 2분, 서버 연결이 안 되면 1분 간격 (숨긴 화면은 확인 안 함)
+function poll(){clearTimeout(PT);if(!SKEY||SST=='key'||document.visibilityState!='visible')return;PT=setTimeout(sync,SST=='off'?60000:document.hasFocus()?20000:120000)}
+function wake(){if(Date.now()-LAST>3000)sync();else poll()}
+// 화면을 벗어날 때: 쓰다 만 메모를 대기열에 넣고, 대기 중인 저장은 화면이 닫혀도 끝까지 보내도록 요청 (안 되면 다음에 다시 보냄)
+function out(){clearTimeout(PT);Object.keys(MT).forEach(id=>{clearTimeout(MT[id]);delete MT[id];if(id in MP){queue({a:'memo',id:id,memo:MP[id]},true);delete MP[id]}});
+if(!SKEY||!SQ.length)return;SQ.slice(0,8).forEach(q=>{try{fetch(SB+'/'+q.a,{method:'POST',keepalive:true,headers:{'X-Key':SKEY,'X-Dev':DEV,'Content-Type':'application/json'},body:JSON.stringify(q.a=='put'?{id:q.id,item:q.item}:q.a=='del'?{id:q.id}:{id:q.id,memo:q.memo})}).catch(()=>{})}catch(e){}})}
+function memoLater(id,v){LV++;MP[id]=v;clearTimeout(MT[id]);MT[id]=setTimeout(()=>{delete MT[id];delete MP[id];queue({a:'memo',id:id,memo:v})},800)}
 function txt(x){return '['+x.type+'] '+(x.no||'')+' (등록 '+(x.reg||'')+')\n'+x.t+'\n\n요지: '+(x.g||'')+(x.o?'\n\n주문: '+x.o:'')+(x.f?'\n\n사실관계: '+x.f:'')+(x.q?'\n\n질의내용: '+x.q:'')+(x.r?'\n\n회신: '+x.r.slice(0,800)+(x.r.length>800?' …':''):'')+(SV[x.id]&&SV[x.id].memo?'\n\n메모: '+SV[x.id].memo:'')+'\n\n원문: '+(LINK(x)||'https://taxlaw.nts.go.kr')}
 function copy(s){if(navigator.clipboard)navigator.clipboard.writeText(s).then(()=>toast('복사했습니다'),()=>toast('복사 실패'));else toast('복사 실패')}
 let P=0,K='rul';const $=s=>document.querySelector(s);D.forEach(x=>x.kind=x.kind||'rul');const curList=()=>K=='saved'?Object.values(SV).sort((a,b)=>(b.reg||'').localeCompare(a.reg||'')):D.filter(x=>x.kind==K);
@@ -420,11 +446,12 @@ function fill(id,key,label){const e=$(id);e.innerHTML='<option value="">'+label+
 function refill(){fill('#ty','type','유형 전체');fill('#tx','tax','세목 전체')}
 function counts(){['rul','prec'].forEach(k=>{$('#n_'+k).textContent=D.filter(x=>x.kind==k).length});$('#n_saved').textContent=Object.keys(SV).length}counts();refill();
 function days(a,b){return Math.round((new Date(b)-new Date(a))/864e5)}
-function draw(){const q=$('#q').value.trim().toLowerCase(),ty=$('#ty').value,tx=$('#tx').value;
+function draw(keepOpen){const OP=keepOpen?new Set([...document.querySelectorAll('.row.open')].map(r=>r.dataset.id)):null;   // 동기화로 다시 그릴 때 펼친 문서 유지
+const q=$('#q').value.trim().toLowerCase(),ty=$('#ty').value,tx=$('#tx').value;
 let rows=curList().filter(x=>(!ty||x.type==ty)&&(!tx||x.tax==tx)&&(!q||(x.t+x.g+x.no+(x.f||'')+(x.q||'')).toLowerCase().includes(q))
 &&(K=='saved'||P==0||(P==-1?x.new:days(x.reg,TODAY)<P)));$('#exp').style.display=K=='saved'?'':'none';
 let h="",cur="";rows.forEach((x,i)=>{if(x.reg!=cur){cur=x.reg;h+='<div class="day">'+(cur||'등록일 미확인')+'</div>'}
-h+='<div class="row" data-i="'+i+'"><div class="top"><span class="ty" style="background:'+(COL[x.type]||'#555')+'">'+esc(x.type)+'</span>'
+h+='<div class="row" data-i="'+i+'" data-id="'+esc(String(x.id))+'"><div class="top"><span class="ty" style="background:'+(COL[x.type]||'#555')+'">'+esc(x.type)+'</span>'
 +(SV[x.id]?'<span class="star">★</span>':'')+(x.tax?'<span class="tx">'+esc(x.tax)+'</span>':'')+(x.new?'<span class="nw">새로 뜸</span>':'')
 +'<span class="no">'+esc(x.no)+'</span><span class="dt">등록 '+esc(x.reg)+(x.prod&&x.prod!=x.reg?' · 생산 '+esc(x.prod):'')+(x.mod?' · 수정 '+esc(x.mod):'')+(x.late?' · <b style="color:#e8453c">늦게 확인 '+esc(x.first)+'</b>':'')+'</span></div>'
 +'<div class="tt">'+esc(x.t)+'</div><div class="g">'+esc(x.g)+'</div>'
@@ -433,13 +460,14 @@ h+='<div class="row" data-i="'+i+'"><div class="top"><span class="ty" style="bac
 +(!x.f&&!x.q&&!x.x&&!x.err&&x.id[0]!='M'?'<span class="no">본문은 다음 확인 때 추가됩니다</span>\n':'')+'<div class="acts"><button data-a="save" class="'+(SV[x.id]?'sv':'')+'">'+(SV[x.id]?'★ 보관됨 (해제)':'☆ 보관')+'</button><button data-a="share">공유</button><button data-a="copy">내용 복사</button><button data-a="open">'+(LINK(x)?'원문 열기':'원문 찾기')+'</button></div>'
 +(SV[x.id]?'<textarea class="memo" placeholder="메모 (보관함에 함께 저장)">'+esc(SV[x.id].memo||'')+'</textarea>':'')+'</div></div>'});
 $('#list').innerHTML=h||'<div class="none">'+(K=='prec'&&!D.some(x=>x.kind=='prec')?'판례·결정례는 호출 주소 확인 후 표시됩니다':'해당 자료 없음')+'</div>';
+if(OP)document.querySelectorAll('.row').forEach(r=>{if(OP.has(r.dataset.id))r.classList.add('open')});
 const R=rows;document.querySelectorAll('.row').forEach(r=>{const x=R[+r.dataset.i];r.onclick=e=>{if(e.target.closest('.acts,.memo,details'))return;r.classList.toggle('open')};
 r.querySelectorAll('.acts button').forEach(b=>b.onclick=e=>{e.stopPropagation();const a=b.dataset.a;
-if(a=='save'){if(SV[x.id]){if(!confirm('보관을 해제할까요?\n\n['+(x.no||x.t)+']\n\n해제하면 PC·휴대폰 보관함에서 모두 빠지고, 이 문서에 쓴 메모도 보관함에서 사라집니다.'))return;delete SV[x.id];queue({a:'del',id:x.id});toast('보관 해제')}else{SV[x.id]=Object.assign({},x,{x:'',savedAt:TODAY,memo:''});queue({a:'put',id:x.id,item:SV[x.id]});toast(SKEY?'보관함에 저장 (PC·휴대폰 공유)':'이 기기 보관함에 저장')}keep();counts();const o=r.classList.contains('open');draw();const n=document.querySelector('.row[data-i="'+r.dataset.i+'"]');if(o&&n&&K!='saved')n.classList.add('open')}
+if(a=='save'){if(SV[x.id]){if(!confirm('보관을 해제할까요?\n\n['+(x.no||x.t)+']\n\n해제하면 PC·휴대폰 보관함에서 모두 빠지고, 이 문서에 쓴 메모도 보관함에서 사라집니다.'))return;delete SV[x.id];queue({a:'del',id:x.id,n:1});toast(SKEY&&SST=='ok'?'보관 해제 중…':'보관 해제')}else{SV[x.id]=Object.assign({},x,{x:'',savedAt:TODAY,memo:''});queue({a:'put',id:x.id,item:SV[x.id],n:1});toast(...savedMsg())}keep();counts();const o=r.classList.contains('open');draw();const n=document.querySelector('.row[data-i="'+r.dataset.i+'"]');if(o&&n&&K!='saved')n.classList.add('open')}
 if(a=='share'){const s=txt(x);if(navigator.share)navigator.share({title:x.t,text:s}).catch(()=>{});else copy(s)}
 if(a=='copy')copy(txt(x));
 if(a=='open'){if(LINK(x))window.open(LINK(x),'_blank');else{copy(x.no||x.t);window.open('https://taxlaw.nts.go.kr/qt/USEQTJ001M.do','_blank')}}});
-const m=r.querySelector('.memo');if(m){m.onclick=e=>e.stopPropagation();m.oninput=()=>{SV[x.id].memo=m.value;keep();memoLater(x.id,m.value)}}})}
+const m=r.querySelector('.memo');if(m){m.onclick=e=>e.stopPropagation();m.oninput=()=>{if(SV[x.id])SV[x.id].memo=m.value;keep();memoLater(x.id,m.value)}}})}
 function dl(name,s,type){const b=new Blob([s],{type:type});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},500)}
 $('#csv').onclick=()=>{const q=v=>'"'+String(v||'').replace(/"/g,'""')+'"';const L=[['구분','유형','세목','문서번호','등록일','생산일','제목','요지','사실관계','질의내용','회신','메모','보관일','원문주소'].map(q).join(',')];
 Object.values(SV).forEach(x=>L.push([x.kind=='prec'?'판례':'해석례',x.type,x.tax,x.no,x.reg,x.prod,x.t,x.g,x.f,x.q,x.r,x.memo,x.savedAt,LINK(x)].map(q).join(',')));dl('보관함_'+TODAY+'.csv','\ufeff'+L.join('\r\n'),'text/csv')};
@@ -447,15 +475,34 @@ $('#cpall').onclick=()=>copy(Object.values(SV).map(txt).join('\n\n────�
 document.querySelectorAll('.chip').forEach(c=>c.onclick=()=>{document.querySelectorAll('.chip').forEach(z=>z.classList.remove('on'));c.classList.add('on');P=+c.dataset.p;draw()});
 ['#q','#ty','#tx'].forEach(s=>$(s).oninput=draw);
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab').forEach(z=>z.classList.remove('on'));t.classList.add('on');K=t.dataset.k;refill();sbBar();draw()});draw();sbBar();sync();
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible')sync()});window.addEventListener('online',()=>sync());
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible')wake();else out()});
+window.addEventListener('focus',wake);window.addEventListener('pageshow',e=>{if(e.persisted)wake()});window.addEventListener('pagehide',out);window.addEventListener('online',()=>sync());
+document.addEventListener('focusout',e=>{if(REDRAW&&e.target.tagName=='TEXTAREA')setTimeout(()=>{if(REDRAW&&!typing()){REDRAW=false;draw(true)}},300)});
+// ── 확인 지연 감시: 마지막 확인 후 2시간이 지나면 경고 / 열어둔 화면은 5분마다 새 확인이 있는지 확인 ──
+const UPD=Date.parse(RUNAT);let NEWER='';
+function ago(m){const d=Math.floor(m/1440),h=Math.floor(m%1440/60),r=Math.floor(m%60);return d?d+'일'+(h?' '+h+'시간':''):h?h+'시간'+(r?' '+r+'분':''):r+'분'}
+function fresh(){const m=(Date.now()-UPD)/6e4,old=!NEWER&&m>=120,s=document.getElementById('stale');
+document.getElementById('hm').innerHTML='등록일 기준 최근 __DAYS__일 · 확인 __RUN__'+(old?' <b class="old">'+ago(m)+' 전</b>':'');
+s.innerHTML=NEWER?'<div class="newer">↻ 새로 확인된 자료가 있습니다 ('+NEWER+' 확인) — 여기를 눌러 새로고침</div>'
+:old?'<div class="stale">⚠ 마지막 확인 후 '+ago(m)+'이 지났습니다 (정상은 1시간 이내). '+(REPO?'자동 실행이 밀린 상태입니다 → <a style="color:#b3261e;font-weight:bold" target="_blank" href="https://github.com/'+REPO+'/actions/workflows/blog.yml">Actions에서 Run workflow</a>로 바로 실행할 수 있습니다 (블로그 모니터와 함께 갱신).':'새로 확인하려면 nts_watch를 다시 실행하세요.')+'</div>':'';
+const nb=s.querySelector('.newer');if(nb)nb.onclick=()=>location.reload()}
+async function checkNew(){if(!location.protocol.startsWith('http'))return;
+try{const t=await (await fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'})).text();
+const m=t.match(/RUNAT="(\d{4}-\d\d-\d\dT[^"]+)"/);if(m&&Date.parse(m[1])>UPD){NEWER=m[1].slice(5,10).replace('-','.')+' '+m[1].slice(11,16);fresh()}}catch(e){}}
+fresh();checkNew();setInterval(()=>{fresh();checkNew()},300000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState=='visible'){fresh();checkNew()}});
 </script></body></html>"""
 
 
-def render(items, warn, run):
+ALL_TYPES = set(TYPES.values()) | set(PREC.values()) | {"법제처해석례", "세법해석정비"}
+
+
+def render(items, warn, run, runat=""):
     items.sort(key=lambda x: (x["reg"], x["id"]), reverse=True)
     w = "".join('<div class="warn">%s</div>' % html.escape(m) for m in warn)
     page = (PAGE.replace("__DATA__", json.dumps(items, ensure_ascii=False).replace("</", "<\\/"))
             .replace("__DAYS__", str(DAYS)).replace("__COUNT__", format(len(items), ","))
+            .replace("__RUNAT__", runat).replace("__REPO__", os.environ.get("GITHUB_REPOSITORY", ""))
             .replace("__RUN__", run).replace("__SAVEBOX__", SAVEBOX).replace("__TODAY__", datetime.now().strftime("%Y-%m-%d")).replace("__WARN__", w))
     os.makedirs(os.path.dirname(OUT) or ".", exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
@@ -466,28 +513,47 @@ def main():
     now = datetime.now()
     end_d, start_d = now, now - timedelta(days=DAYS)
     today = now.strftime("%Y-%m-%d")
+    sdt = start_d.strftime("%Y-%m-%d")
+    run = now.strftime("%m.%d %H:%M")
     probe = [] if "--probe" in sys.argv else None
     seen = load_seen()
     first_run = not seen["first"]
     base = seen.setdefault("base", today)      # 처음 실행한 날: 그날 잡힌 것은 "새로 뜸"으로 표시하지 않음
+    ok_at = seen.setdefault("ok_at", {})       # 유형별 마지막 정상 확인 시각
     warn = []
+    cli = None
     try:
         cli = Client()
-        items, totals, notes = fetch_all(cli, start_d, end_d, probe)
+        items, totals, notes, failed = fetch_all(cli, start_d, end_d, probe)
     except Exception as e:
-        items, totals, notes = [], {}, []
-        warn.append("국세법령정보시스템 접속 실패: %s (이전 화면 유지)" % e)
+        items, totals, notes, failed = [], {}, [], set(ALL_TYPES)
+        warn.append("국세법령정보시스템 접속 실패: %s" % e)
     if probe is not None:
         with open("nts_probe.txt", "w", encoding="utf-8") as f:
             f.write("\n".join(probe + notes + warn))
         print("nts_probe.txt 저장")
+    # 확인하지 못한 유형은 직전에 확인한 자료를 이어서 표시 (깃허브 화면이 비거나, 받아둔 본문 기록이 지워지는 것 방지)
+    kept = {}
+    if failed:
+        have = {x["id"] for x in items}
+        for x in (seen.get("last") or {}).get("items") or []:
+            if x.get("type") in failed and x.get("id") not in have and (not x.get("reg") or x["reg"] >= sdt):
+                items.append(dict(x))
+                have.add(x["id"])
+                kept[x["type"]] = kept.get(x["type"], 0) + 1
+    if kept and failed == ALL_TYPES:
+        warn.append("국세법령정보시스템 접속 실패 → 이전에 확인한 자료 %d건을 그대로 표시합니다 (다음 실행 때 자동으로 다시 확인)" % sum(kept.values()))
+        notes = notes[:1]                      # 유형마다 같은 실패 사유가 반복되므로 대표 1건만 표시
+    elif kept:
+        warn.append("확인하지 못한 유형은 이전 확인 자료로 표시 중: " +
+                    ", ".join("%s %d건(%s 확인분)" % (t, n, ok_at.get(t, "이전")) for t, n in sorted(kept.items())))
     if not items and warn and os.path.exists(OUT):
         print(warn[0])
         return
     warn += notes
     if items:
         try:
-            warn += fetch_details(cli, items, probe)
+            warn += fetch_details(cli, items, probe, fetch=cli is not None and failed != ALL_TYPES)
         except Exception as e:
             warn.append("본문 받기 실패: %s" % e)
         if probe is not None:
@@ -504,20 +570,26 @@ def main():
         x["first"] = f
         x["new"] = (f == today and f != base)
         x["late"] = bool(x["reg"] and f != base and (datetime.strptime(f, "%Y-%m-%d") - datetime.strptime(x["reg"], "%Y-%m-%d")).days > 3)
-    # 전체 건수 비교: 사이트 건수가 늘어난 만큼 새로 확인되지 않으면 경고
+    # 전체 건수 비교: 사이트 건수가 늘어난 만큼 새로 확인되지 않으면 경고 (끝까지 확인하지 못한 유형은 비교 생략)
     for t, n in totals.items():
+        if t in failed:
+            continue
         prev = seen["totals"].get(t)
         if prev is not None and n - prev > new_by_type.get(t, 0):
             warn.append("%s: 사이트 전체 건수가 %d건 늘었는데 최근 %d일 등록분에서 %d건만 새로 확인됨 → 과거 등록일로 추가된 문서가 있을 수 있음"
                         % (t, n - prev, DAYS, new_by_type.get(t, 0)))
         if prev is not None and n < prev:
             warn.append("%s: 사이트 전체 건수가 %d건 줄었음 (삭제·비공개 전환 가능성)" % (t, prev - n))
-    seen["totals"].update(totals)
+    seen["totals"].update({t: n for t, n in totals.items() if t not in failed})
+    for t in ALL_TYPES - failed:
+        ok_at[t] = run
+    # 이번 화면 자료를 보관 (다음 회차에 일부 유형 확인이 실패하면 이어서 표시)
+    seen["last"] = {"at": run, "items": [{k: v for k, v in x.items() if k not in ("first", "new", "late")} for x in items]}
     # 60일 지난 기록 정리
     cut = (now - timedelta(days=DAYS * 2)).strftime("%Y-%m-%d")
     seen["first"] = {k: v for k, v in seen["first"].items() if v >= cut}
     save_seen(seen)
-    render(items, warn, now.strftime("%m.%d %H:%M"))
+    render(items, warn, run, now.astimezone().isoformat(timespec="minutes"))
     np = sum(1 for x in items if x.get("kind") == "prec")
     print("해석례 %d건 / 판례·결정례 %d건 (새로 뜸 %d건) → %s" % (len(items) - np, np, sum(1 for x in items if x["new"]), OUT))
     if "--open" in sys.argv:
