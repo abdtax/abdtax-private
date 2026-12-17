@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 20        # 한 회차가 20분 넘게 걸리면 중단 (다음 회차 대기 방지)
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
     env:
       TZ: Asia/Seoul
       STATIC_SITE: "1"
@@ -87,4 +87,12 @@ jobs:
         with:
           path: site
       - id: deploy
+        uses: actions/deploy-pages@v4
+        continue-on-error: true      # 깃허브 일시 오류(방금 올린 파일을 못 찾음 등)로 실패하면 아래에서 한 번 더 게시
+      - name: 게시 재시도 전 대기 (첫 게시 실패 시에만)
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+      - id: deploy2
+        name: 게시 재시도 (첫 게시 실패 시에만)
+        if: steps.deploy.outcome == 'failure'
         uses: actions/deploy-pages@v4
